@@ -39,7 +39,9 @@ func require<T>(_ optional: T?, file: StaticString = #file, line: UInt = #line) 
         try deletingLatestHistoryClearsOnlyTheMatchingResult()
         recordingConvertsAfterTheInputFormatChanges()
         await audioTapAcceptsPCMFromBackgroundQueue()
-        print("22 checks passed")
+        try dictionaryMigratesLegacySpacesAndTabs()
+        try dictionaryUsesSavedEditsAndDoesNotRestoreDeletedRows()
+        print("24 checks passed")
         if CommandLine.arguments.dropFirst().contains("--microphone") {
             try await microphoneReceivesRealAudioBuffers()
         }
@@ -135,6 +137,44 @@ func dictionaryMatchesBothUnicodeRepresentations() {
     check(result == "ガ\u{0301}ク・パーク")
     let composedOutput = UserDictionary("語\tか\u{3099}く").apply(to: "語")
     check(Array(composedOutput.unicodeScalars.map(\.value)) == [0x304C, 0x304F])
+}
+
+@MainActor func dictionaryMigratesLegacySpacesAndTabs() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let legacy = directory.appending(path: "dictionary.txt")
+    let original = "# テスト用の登録\nゆうざあ　ユーザー\nこあおーでぃお\tCore Audio\n音声入力  音声認識\n"
+    try Data(original.utf8).write(to: legacy)
+
+    let entries = try DictionaryStore(directory: directory).load()
+    check(entries.count == 3)
+    check(UserDictionary(entries: entries).apply(to: "ゆうざあとこあおーでぃおの音声入力")
+          == "ユーザーとCore Audioの音声認識")
+    check(try String(contentsOf: legacy, encoding: .utf8) == original)
+    check(FileManager.default.fileExists(atPath: directory.appending(path: "dictionary.json").path))
+    check(try DictionaryStore(directory: directory).load() == entries)
+}
+
+@MainActor func dictionaryUsesSavedEditsAndDoesNotRestoreDeletedRows() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = DictionaryStore(directory: directory)
+    let first = DictionaryEntry(source: "にほんご", replacement: "日本語")
+    try store.save([first])
+    try Data("にほんご　旧表記\n".utf8).write(to: directory.appending(path: "dictionary.txt"))
+    let second = DictionaryEntry(source: "にほんご", replacement: "日本語入力")
+    try store.save([second])
+    check(try UserDictionary(entries: store.load()).apply(to: "にほんごを使う") == "日本語入力を使う")
+
+    do {
+        try store.save([second, first])
+        fatalError("Duplicate dictionary entries should be rejected")
+    } catch {
+        check(try store.load() == [second])
+    }
+    try store.save([])
+    check(try DictionaryStore(directory: directory).load().isEmpty)
 }
 
 @MainActor func secureInputBlocksRecordingAndResultRetention() throws {

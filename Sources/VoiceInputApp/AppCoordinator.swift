@@ -259,11 +259,6 @@ import VoiceInputCore
         fail("ログイン項目を変更できませんでした。システム設定で確認してください。")
     }
 
-    func reportDictionaryError() {
-        guard state.allowsSettings else { return }
-        fail("ユーザー辞書を開けませんでした。")
-    }
-
     package func handle(_ action: HotkeyAction) {
         if action == .cancel && permissions.hotkeyRunning && !hotkey.isRunning && permissionProbe == nil {
             refreshPermissions()

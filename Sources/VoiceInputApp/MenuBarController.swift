@@ -8,6 +8,7 @@ import VoiceInputCore
     private let app: AppCoordinator
     private let status = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var historyWindow: HistoryWindow?
+    private var dictionaryWindow: DictionaryWindow?
 
     init(app: AppCoordinator) {
         self.app = app
@@ -171,11 +172,16 @@ import VoiceInputCore
         if let uid = item.representedObject as? String { app.setInputDevice(uid.isEmpty ? nil : uid) }
     }
     @objc private func openDictionary() {
-        do { try UserDictionary.openForEditing() }
-        catch { app.reportDictionaryError() }
+        showDictionary()
+    }
+    private func showDictionary(source: String? = nil) {
+        if dictionaryWindow == nil { dictionaryWindow = DictionaryWindow() }
+        dictionaryWindow?.show(source: source)
     }
     @objc private func showHistory() {
-        if historyWindow == nil { historyWindow = HistoryWindow(app: app) }
+        if historyWindow == nil {
+            historyWindow = HistoryWindow(app: app) { [weak self] source in self?.showDictionary(source: source) }
+        }
         historyWindow?.show()
     }
     @objc private func toggleHistory() { app.settings.savesHistory.toggle() }

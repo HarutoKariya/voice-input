@@ -2,6 +2,7 @@ import AppKit
 
 @MainActor final class HistoryWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private let app: AppCoordinator
+    private let registerInDictionary: (String) -> Void
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 750, height: 510),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     private let search = NSSearchField()
@@ -9,13 +10,15 @@ import AppKit
     private let detail = NSTextView()
     private let status = NSTextField(labelWithString: "")
     private lazy var copy = NSButton(title: "コピー", target: self, action: #selector(copySelected))
+    private lazy var register = NSButton(title: "辞書に登録…", target: self, action: #selector(registerSelected))
     private lazy var delete = NSButton(title: "選択した履歴を削除", target: self, action: #selector(deleteSelected))
     private lazy var clear = NSButton(title: "すべて削除…", target: self, action: #selector(clearAll))
     private var allEntries: [HistoryEntry] = []
     private var rows: [HistoryEntry] = []
 
-    init(app: AppCoordinator) {
+    init(app: AppCoordinator, registerInDictionary: @escaping (String) -> Void) {
         self.app = app
+        self.registerInDictionary = registerInDictionary
         super.init()
         window.title = "文字起こし履歴"
         window.delegate = self
@@ -41,7 +44,7 @@ import AppKit
         detail.textContainer?.widthTracksTextView = true
         detail.textContainerInset = NSSize(width: 7, height: 7)
 
-        let toolbar = NSStackView(views: [copy, delete, clear, status])
+        let toolbar = NSStackView(views: [copy, register, delete, clear, status])
         toolbar.spacing = 8
         let root = NSStackView(views: [search, scroll(table), scroll(detail), toolbar])
         root.orientation = .vertical
@@ -142,11 +145,19 @@ import AppKit
         let entry = selection
         detail.string = entry?.text ?? ""
         copy.isEnabled = entry != nil
+        register.isEnabled = entry != nil
         delete.isEnabled = entry != nil
     }
 
     @objc private func copySelected() {
         if let selection { app.copy(selection.text) }
+    }
+
+    @objc private func registerSelected() {
+        guard let selection else { return }
+        let range = Range(detail.selectedRange(), in: selection.text)
+        let word = range.flatMap { $0.isEmpty ? nil : String(selection.text[$0]) } ?? selection.text
+        registerInDictionary(word)
     }
 
     @objc private func deleteSelected() {
