@@ -34,6 +34,21 @@ package enum RecordingMode: String, CaseIterable {
         set { defaults.set(newValue == .verbatim, forKey: "keepFillers") }
     }
 
+    package var savesHistory: Bool {
+        get { defaults.object(forKey: "saveHistory") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "saveHistory") }
+    }
+
+    package var historyRetention: HistoryRetention {
+        get { defaults.string(forKey: "historyRetention").flatMap(HistoryRetention.init(rawValue:)) ?? .month }
+        set { defaults.set(newValue.rawValue, forKey: "historyRetention") }
+    }
+
+    package var inputDeviceUID: String? {
+        get { defaults.string(forKey: "inputDeviceUID") }
+        set { defaults.set(newValue, forKey: "inputDeviceUID") }
+    }
+
     package var pasteDelayMs: Int {
         get { (100...500).contains(defaults.integer(forKey: "pasteDelayMs")) ? defaults.integer(forKey: "pasteDelayMs") : 180 }
         set { defaults.set(min(500, max(100, newValue)), forKey: "pasteDelayMs") }

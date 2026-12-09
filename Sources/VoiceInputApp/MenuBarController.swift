@@ -7,6 +7,7 @@ import VoiceInputCore
     private let menu = NSMenu()
     private let app: AppCoordinator
     private let status = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private var historyWindow: HistoryWindow?
 
     init(app: AppCoordinator) {
         self.app = app
@@ -72,14 +73,23 @@ import VoiceInputCore
         menu.addItem(.separator())
         let settings = app.settings
         let editable = app.state.allowsSettings
-        choices("録音方法", entries: RecordingMode.allCases.map { ($0.title, $0.rawValue) },
-                selection: settings.mode.rawValue, action: #selector(setMode(_:)), enabled: editable)
+        for mode in RecordingMode.allCases {
+            let choice = add(mode.title, action: #selector(setMode(_:)), enabled: editable)
+            choice.representedObject = mode.rawValue
+            choice.state = settings.mode == mode ? .on : .off
+        }
+        let systemInput = ("システムの入力に従う", "")
+        let devices = app.inputDevices()
+        choices("マイク", entries: [systemInput] + devices.map { ($0.name, $0.uid) },
+                selection: settings.inputDeviceUID ?? "", action: #selector(setMicrophone(_:)), enabled: editable)
         choices("録音キー", entries: Hotkey.allCases.map { ($0.title, $0.rawValue) },
                 selection: settings.hotkey.rawValue, action: #selector(setHotkey(_:)), enabled: editable)
         choices("文字起こしモデル", entries: VoiceModel.allCases.map { ($0.title, $0.rawValue) },
                 selection: settings.model.rawValue, action: #selector(setModel(_:)), enabled: editable)
         let fillers = add("フィラーを除去", action: #selector(toggleFillers), enabled: editable)
         fillers.state = settings.style == .clean ? .on : .off
+        add("ユーザー辞書を編集…", action: #selector(openDictionary), enabled: editable)
+        addHistoryMenu()
         choices("貼り付け後の待ち時間", entries: [180, 250, 350, 500].map { ("\($0) ms", String($0)) },
                 selection: String(settings.pasteDelayMs), action: #selector(setDelay(_:)), enabled: editable)
         if !app.ready && editable && settings.model == .nano {
@@ -105,8 +115,8 @@ import VoiceInputCore
     }
 
     private func choices(_ title: String, entries: [(String, String)], selection: String,
-                         action: Selector, enabled: Bool) {
-        let parent = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+                         action: Selector, enabled: Bool, in parentMenu: NSMenu? = nil) {
+        let parent = (parentMenu ?? menu).addItem(withTitle: title, action: nil, keyEquivalent: "")
         let children = NSMenu()
         children.autoenablesItems = false
         parent.submenu = children
@@ -116,6 +126,30 @@ import VoiceInputCore
             item.representedObject = value
             item.state = value == selection ? .on : .off
             item.isEnabled = enabled
+        }
+    }
+
+    private func addHistoryMenu() {
+        let parent = menu.addItem(withTitle: "履歴", action: nil, keyEquivalent: "")
+        let historyMenu = NSMenu()
+        parent.submenu = historyMenu
+        let show = historyMenu.addItem(withTitle: "すべて表示・検索…", action: #selector(showHistory), keyEquivalent: "")
+        show.target = self
+        let save = historyMenu.addItem(withTitle: "履歴を保存", action: #selector(toggleHistory), keyEquivalent: "")
+        save.target = self
+        save.state = app.settings.savesHistory ? .on : .off
+        choices("保存期間", entries: HistoryRetention.allCases.map { ($0.title, $0.rawValue) },
+                selection: app.settings.historyRetention.rawValue, action: #selector(setHistoryRetention(_:)),
+                enabled: true, in: historyMenu)
+        guard let entries = try? app.history.entries(retention: app.settings.historyRetention),
+              !entries.isEmpty else { return }
+        historyMenu.addItem(.separator())
+        for entry in entries.prefix(5) {
+            let flat = entry.text.split(whereSeparator: \.isNewline).joined(separator: " ")
+            let preview = String(flat.prefix(32)) + (flat.count > 32 ? "…" : "")
+            let item = historyMenu.addItem(withTitle: "コピー：\(preview)", action: #selector(copyHistory(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.text
         }
     }
 
@@ -132,6 +166,27 @@ import VoiceInputCore
     @objc private func retryModel() { app.prepareSelectedModel() }
     @objc private func setMode(_ item: NSMenuItem) {
         if let value = item.representedObject as? String, let mode = RecordingMode(rawValue: value) { app.setMode(mode) }
+    }
+    @objc private func setMicrophone(_ item: NSMenuItem) {
+        if let uid = item.representedObject as? String { app.setInputDevice(uid.isEmpty ? nil : uid) }
+    }
+    @objc private func openDictionary() {
+        do { try UserDictionary.openForEditing() }
+        catch { app.reportDictionaryError() }
+    }
+    @objc private func showHistory() {
+        if historyWindow == nil { historyWindow = HistoryWindow(app: app) }
+        historyWindow?.show()
+    }
+    @objc private func toggleHistory() { app.settings.savesHistory.toggle() }
+    @objc private func setHistoryRetention(_ item: NSMenuItem) {
+        guard let value = item.representedObject as? String, let retention = HistoryRetention(rawValue: value) else { return }
+        app.settings.historyRetention = retention
+        app.pruneHistory()
+        historyWindow?.refreshIfOpen()
+    }
+    @objc private func copyHistory(_ item: NSMenuItem) {
+        if let text = item.representedObject as? String { app.copy(text) }
     }
     @objc private func setHotkey(_ item: NSMenuItem) {
         if let value = item.representedObject as? String, let key = Hotkey(rawValue: value) { app.setHotkey(key) }

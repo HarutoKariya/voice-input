@@ -6,12 +6,13 @@ import OSLog
 @MainActor package final class TextInserter {
     struct Target {
         let pid: pid_t
+        let appName: String?
 
         static func current() -> Self? {
-            guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                  pid != ProcessInfo.processInfo.processIdentifier
+            guard let app = NSWorkspace.shared.frontmostApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier
             else { return nil }
-            return Self(pid: pid)
+            return Self(pid: app.processIdentifier, appName: app.localizedName)
         }
 
         private static func focusedElement(_ pid: pid_t) -> AXUIElement? {

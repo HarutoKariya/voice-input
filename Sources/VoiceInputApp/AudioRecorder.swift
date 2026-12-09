@@ -1,4 +1,6 @@
 import AVFoundation
+import AudioToolbox
+import CoreAudio
 import Foundation
 import VoiceInputCore
 
@@ -74,9 +76,16 @@ private final class RecordingBuffer: @unchecked Sendable {
     var onDeviceChange: (() -> Void)?
     var level: Float { buffer?.level ?? 0 }
 
-    func start() throws {
+    func start(device: InputDevice?) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        if let device {
+            guard let unit = input.audioUnit else { throw CocoaError(.featureUnsupported) }
+            var id = device.id
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                                              0, &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+            guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        }
         let source = input.outputFormat(forBus: 0)
         let frames: AVAudioFrameCount = 1_024
         guard let buffer = RecordingBuffer(source: source, frames: frames) else {

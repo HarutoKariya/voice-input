@@ -17,8 +17,10 @@ import VoiceInputCore
     private let engine: any TranscriptionEngine
     private let logger = Logger(subsystem: "local.voiceinput", category: "model")
     private let recorder = AudioRecorder()
+    private let inputObserver = InputDeviceObserver()
     private let inserter = TextInserter()
     package let settings: SettingsStore
+    let history: HistoryStore
     let hotkey = HotkeyMonitor()
     private lazy var hud = RecordingHUDPanel()
     package private(set) var state = State.idle { didSet { changed?() } }
@@ -37,12 +39,14 @@ import VoiceInputCore
     private var toggleArmed = false
     private var generation = 0
     var changed: (() -> Void)?
+    var historyChanged: (() -> Void)?
 
     package init(engine: any TranscriptionEngine = FluidAudioEngine(),
          settings: SettingsStore = SettingsStore(), idleTime: Duration = .seconds(300),
-         permissionProbe: (() -> PermissionStatus)? = nil) {
+         permissionProbe: (() -> PermissionStatus)? = nil, history: HistoryStore = HistoryStore()) {
         self.engine = engine
         self.settings = settings
+        self.history = history
         self.idleTime = idleTime
         self.permissionProbe = permissionProbe
         hotkey.hotkey = settings.hotkey
@@ -57,6 +61,7 @@ import VoiceInputCore
 
     package func start() {
         refreshPermissions()
+        if settings.inputDeviceUID != nil { _ = inputDevices() }
         if settings.model == .nano { prepareSelectedModel() }
     }
 
@@ -101,6 +106,7 @@ import VoiceInputCore
         permissionRetry?.cancel()
         permissionRetry = nil
         hotkey.stop()
+        inputObserver.stop()
         cancel()
         unloadTimer?.cancel()
         inserter.restore()
@@ -127,6 +133,57 @@ import VoiceInputCore
         settings.hotkey = key
         hotkey.hotkey = key
         changed?()
+    }
+
+    func inputDevices() -> [InputDevice] {
+        guard let devices = InputDevice.available() else {
+            watchSelectedInput()
+            return []
+        }
+        _ = resolveSelectedInput(in: devices)
+        watchSelectedInput()
+        return devices
+    }
+
+    package func resolveSelectedInput(in devices: [InputDevice]) -> InputDevice? {
+        guard let uid = settings.inputDeviceUID else { return nil }
+        if let selected = devices.first(where: { $0.uid == uid }) { return selected }
+        settings.inputDeviceUID = nil
+        inputObserver.stop()
+        if state == .recording {
+            cancel()
+            fail("選んだマイクが外れたため録音を終了しました。次回はシステムの入力を使います。")
+        }
+        return nil
+    }
+
+    func setInputDevice(_ uid: String?) {
+        guard state.allowsSettings else { return }
+        cancel()
+        settings.inputDeviceUID = uid
+        if uid == nil { inputObserver.stop() }
+        else { _ = inputDevices() }
+    }
+
+    private func watchSelectedInput() {
+        guard settings.inputDeviceUID != nil else { return }
+        inputObserver.start { [weak self] in
+            guard let devices = InputDevice.available() else { return }
+            _ = self?.resolveSelectedInput(in: devices)
+        }
+    }
+
+    func pruneHistory() {
+        do {
+            _ = try history.entries(retention: settings.historyRetention)
+        } catch {
+            logger.warning("Unable to read or prune transcription history")
+        }
+    }
+
+    func clearHistory() throws {
+        try history.clear()
+        latest = nil
     }
 
     package func prepareSelectedModel() {
@@ -180,13 +237,22 @@ import VoiceInputCore
 
     func copyLatest() {
         guard let latest else { return }
+        copy(latest)
+    }
+
+    func copy(_ text: String) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(latest, forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     func reportLoginError() {
         guard state.allowsSettings else { return }
         fail("ログイン項目を変更できませんでした。システム設定で確認してください。")
+    }
+
+    func reportDictionaryError() {
+        guard state.allowsSettings else { return }
+        fail("ユーザー辞書を開けませんでした。")
     }
 
     package func handle(_ action: HotkeyAction) {
@@ -242,8 +308,15 @@ import VoiceInputCore
         }
         guard permissions.warning == nil else { return }
         do {
+            let input: InputDevice?
+            if settings.inputDeviceUID != nil {
+                guard let devices = InputDevice.available() else { throw CocoaError(.featureUnsupported) }
+                input = resolveSelectedInput(in: devices)
+            } else {
+                input = nil
+            }
             target = TextInserter.Target.current()
-            try recorder.start()
+            try recorder.start(device: input)
             unloadTimer?.cancel()
             unloadTimer = nil
             state = .recording
@@ -296,17 +369,20 @@ import VoiceInputCore
             }
             state = .transcribing
             do {
-                let text = try await engine.transcribe(samples, style: style)
+                let rawText = try await engine.transcribe(samples, style: style)
                 hud.hide()
-                guard !text.isEmpty else {
+                guard !rawText.isEmpty else {
                     state = .idle
                     scheduleUnload()
                     return
                 }
+                let text = UserDictionary.applySavedRules(to: rawText)
                 latest = text
+                let saved = saveHistory(text, appName: destination?.appName)
                 state = .inserting
                 if await inserter.insert(text, target: destination, delayMs: settings.pasteDelayMs) {
-                    state = .idle
+                    if saved { state = .idle }
+                    else { fail("文字は入力されましたが、履歴を保存できませんでした。") }
                 } else {
                     fail("自動入力できませんでした。メニューから直前の結果をコピーできます。")
                 }
@@ -315,6 +391,18 @@ import VoiceInputCore
                 fail("文字起こしに失敗しました。もう一度試してください。")
             }
             scheduleUnload()
+        }
+    }
+
+    private func saveHistory(_ text: String, appName: String?) -> Bool {
+        guard settings.savesHistory else { return true }
+        do {
+            try history.record(text, appName: appName, enabled: true, retention: settings.historyRetention)
+            historyChanged?()
+            return true
+        } catch {
+            logger.error("Unable to write transcription history")
+            return false
         }
     }
 

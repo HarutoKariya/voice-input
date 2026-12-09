@@ -17,6 +17,7 @@ import VoiceInputCore
     public func applicationDidFinishLaunching(_ notification: Notification) {
         menu = MenuBarController(app: coordinator)
         coordinator.start()
+        coordinator.pruneHistory()
     }
 
     public func applicationWillTerminate(_ notification: Notification) {

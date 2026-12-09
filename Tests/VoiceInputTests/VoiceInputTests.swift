@@ -27,7 +27,12 @@ func require<T>(_ optional: T?, file: StaticString = #file, line: UInt = #line) 
         await pasteChecksTargetOnceAndPreservesNewCopies()
         try await permissionsRecoverWithoutOpeningTheMenu()
         try await modelLoadingIsExclusiveAndLargeModelUnloadsAndReloads()
-        print("11 checks passed")
+        dictionaryUsesLongestLiteralMatchWithoutCascading()
+        dictionaryRespectsASCIIWordBoundaries()
+        try historyPersistsSearchesAndDeletes()
+        try historyKeepsItsRetentionAndDisabledSetting()
+        microphoneSelectionSurvivesIDChangeAndFallsBackOnRemoval()
+        print("16 checks passed")
     }
 }
 
@@ -48,17 +53,96 @@ func silenceGateRejectsEmptyAndQuietRecordings() {
     check(settings.model == .nano)
     check(settings.style == .clean)
     check(settings.pasteDelayMs == 180)
+    check(settings.savesHistory)
+    check(settings.historyRetention == .month)
+    check(settings.inputDeviceUID == nil)
     settings.hotkey = .optionSpace
     settings.mode = .toggle
     settings.model = .large
     settings.style = .verbatim
     settings.pasteDelayMs = 250
+    settings.savesHistory = false
+    settings.historyRetention = .week
+    settings.inputDeviceUID = "demo-input"
     let reopened = SettingsStore(defaults: defaults)
     check(reopened.hotkey == .optionSpace)
     check(reopened.mode == .toggle)
     check(reopened.model == .large)
     check(reopened.style == .verbatim)
     check(reopened.pasteDelayMs == 250)
+    check(!reopened.savesHistory)
+    check(reopened.historyRetention == .week)
+    check(reopened.inputDeviceUID == "demo-input")
+}
+
+func dictionaryUsesLongestLiteralMatchWithoutCascading() {
+    let dictionary = UserDictionary("\u{FEFF}# コメント\r\n東京\t東京駅\r\n東京大学\t東大\n東大\t大学\n東京\t無視\n不正な行")
+    check(dictionary.apply(to: "東京大学と東京と東大") == "東大と東京駅と大学")
+    check(dictionary.apply(to: "変更なし") == "変更なし")
+}
+
+func dictionaryRespectsASCIIWordBoundaries() {
+    let dictionary = UserDictionary("mac\tMac\nmacOS\tmacOS正式")
+    check(dictionary.apply(to: "macとmacOS、macOS27、imac、mac_book、(mac)。")
+          == "MacとmacOS正式、macOS27、imac、mac_book、(Mac)。")
+    check(dictionary.apply(to: "mac mac") == "Mac Mac")
+}
+
+@MainActor func historyPersistsSearchesAndDeletes() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appending(path: "history.json")
+    let history = HistoryStore(file: file)
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    try history.record("研究メモ\n二行目", appName: "TextEdit", enabled: true, retention: .month, now: now)
+    try history.record("貼り付け先なし", appName: nil, enabled: true, retention: .month, now: now)
+    let reopened = HistoryStore(file: file)
+    let entries = try reopened.entries(retention: .month, now: now)
+    check(entries.map(\.text) == ["貼り付け先なし", "研究メモ\n二行目"])
+    check(entries[1].date == now && entries[1].appName == "TextEdit")
+    check(HistoryStore.search("二行", in: entries) == [entries[1]])
+    check(HistoryStore.search("textedit", in: entries) == [entries[1]])
+    try reopened.delete(id: entries[1].id)
+    check(try reopened.entries(retention: .month, now: now) == [entries[0]])
+    try reopened.clear()
+    try reopened.clear()
+    check(try reopened.entries(retention: .month, now: now).isEmpty)
+    check(!FileManager.default.fileExists(atPath: file.path))
+}
+
+@MainActor func historyKeepsItsRetentionAndDisabledSetting() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appending(path: "history.json")
+    let history = HistoryStore(file: file)
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let day: TimeInterval = 86_400
+    try history.record("保存しない", appName: nil, enabled: false, retention: .week, now: now)
+    check(!FileManager.default.fileExists(atPath: file.path))
+    for (days, text) in [(31, "古い"), (8, "中間"), (7, "境界")] {
+        try history.record(text, appName: nil, enabled: true, retention: .forever,
+                           now: now.addingTimeInterval(-Double(days) * day))
+    }
+    check(try history.entries(retention: .forever, now: now).count == 3)
+    check(try history.entries(retention: .month, now: now).map(\.text) == ["境界", "中間"])
+    check(try history.entries(retention: .week, now: now).map(\.text) == ["境界"])
+    try history.record("保存しない", appName: "メモ", enabled: false, retention: .forever, now: now)
+    check(try HistoryStore(file: file).entries(retention: .forever, now: now).map(\.text) == ["境界"])
+}
+
+@MainActor func microphoneSelectionSurvivesIDChangeAndFallsBackOnRemoval() {
+    let suite = "VoiceInputTests.\(UUID().uuidString)"
+    let defaults = require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = SettingsStore(defaults: defaults)
+    let app = AppCoordinator(engine: TestEngine(), settings: settings)
+    let internalMic = InputDevice(id: 10, uid: "internal", name: "内蔵マイク")
+    let airPods = InputDevice(id: 21, uid: "airpods", name: "AirPods")
+    check(app.resolveSelectedInput(in: [internalMic, airPods]) == nil)
+    settings.inputDeviceUID = "airpods"
+    check(app.resolveSelectedInput(in: [internalMic, airPods])?.id == 21)
+    check(app.resolveSelectedInput(in: [internalMic]) == nil && settings.inputDeviceUID == nil)
+    check(app.resolveSelectedInput(in: [internalMic, airPods]) == nil)
 }
 
 @MainActor func rightCommandAllowsTheNormalPasteShortcut() async {
