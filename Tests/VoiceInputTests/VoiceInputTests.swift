@@ -38,8 +38,43 @@ func require<T>(_ optional: T?, file: StaticString = #file, line: UInt = #line) 
         try historyUsesOwnerOnlyFilePermissions()
         try deletingLatestHistoryClearsOnlyTheMatchingResult()
         recordingConvertsAfterTheInputFormatChanges()
-        print("21 checks passed")
+        await audioTapAcceptsPCMFromBackgroundQueue()
+        print("22 checks passed")
+        if CommandLine.arguments.dropFirst().contains("--microphone") {
+            try await microphoneReceivesRealAudioBuffers()
+        }
     }
+}
+
+@MainActor func audioTapAcceptsPCMFromBackgroundQueue() async {
+    let buffer = require(RecordingBuffer())
+    let tap = buffer.tapBlock
+    await withCheckedContinuation { (completion: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global(qos: .userInitiated).async {
+            check(!Thread.isMainThread)
+            let format = require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+            let pcm = require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+            pcm.frameLength = pcm.frameCapacity
+            let samples = require(pcm.floatChannelData)[0]
+            for index in 0..<Int(pcm.frameLength) { samples[index] = 0.25 }
+            tap(pcm, AVAudioTime(sampleTime: 0, atRate: format.sampleRate))
+            completion.resume()
+        }
+    }
+    check(buffer.take().contains { $0 > 0.1 })
+}
+
+@MainActor func microphoneReceivesRealAudioBuffers() async throws {
+    guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+        throw CocoaError(.fileReadNoPermission)
+    }
+    let recorder = AudioRecorder()
+    try recorder.start(device: nil)
+    defer { _ = recorder.stop() }
+    try await Task.sleep(for: .seconds(1))
+    let frames = recorder.stop().count
+    check(frames > 0)
+    print("Real microphone: received \(frames) frames in memory")
 }
 
 func silenceGateRejectsEmptyAndQuietRecordings() {

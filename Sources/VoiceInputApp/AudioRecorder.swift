@@ -23,6 +23,11 @@ package final class RecordingBuffer: @unchecked Sendable {
         outputFormat = format
     }
 
+    // AVAudioEngine invokes this on its audio queue. Only capture the locked buffer.
+    package var tapBlock: @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void {
+        { [self] pcm, _ in append(pcm) }
+    }
+
     package func append(_ input: AVAudioPCMBuffer) {
         lock.withLock {
             let source = input.format
@@ -70,14 +75,16 @@ package final class RecordingBuffer: @unchecked Sendable {
     var level: Float { lock.withLock { currentLevel } }
 }
 
-@MainActor final class AudioRecorder {
+@MainActor package final class AudioRecorder {
     private var engine: AVAudioEngine?
     private var buffer: RecordingBuffer?
     private var observer: NSObjectProtocol?
     var onDeviceChange: (() -> Void)?
     var level: Float { buffer?.level ?? 0 }
 
-    func start(device: InputDevice?) throws {
+    package init() {}
+
+    package func start(device: InputDevice?) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         if let device {
@@ -92,9 +99,7 @@ package final class RecordingBuffer: @unchecked Sendable {
         guard source.sampleRate > 0, source.channelCount > 0, let buffer = RecordingBuffer() else {
             throw CocoaError(.featureUnsupported)
         }
-        input.installTap(onBus: 0, bufferSize: frames, format: nil) { pcm, _ in
-            buffer.append(pcm)
-        }
+        input.installTap(onBus: 0, bufferSize: frames, format: nil, block: buffer.tapBlock)
         do {
             try engine.start()
         } catch {
@@ -114,7 +119,7 @@ package final class RecordingBuffer: @unchecked Sendable {
         }
     }
 
-    func stop() -> [Float] {
+    package func stop() -> [Float] {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         engine?.inputNode.removeTap(onBus: 0)
