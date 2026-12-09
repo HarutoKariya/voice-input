@@ -2,3 +2,26 @@
 /build/
 /.swiftpm/
 .DS_Store
+
+# Local configuration and signing material
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.mobileprovision
+
+# App bundles, model weights, and local caches
+*.app/
+/.cache/
+/Models/
+/model-cache/
+*.mlmodel
+*.mlmodelc/
+*.mlpackage/
+*.safetensors
+*.gguf
+*.onnx
+*.pt
+*.pth

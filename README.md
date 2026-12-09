@@ -1,41 +1,26 @@
 # VoiceInput
 
-右Commandを押しながら話すと、日本語を文字起こししてカーソル位置に入力します。Cohere Transcribe 2.0をMac内で動かします。モデルの初回取得にインターネットを使い、録音音声は送信・保存しません。
+VoiceInputは、Apple Silicon Macで動く日本語の音声入力アプリです。既定では右Commandキーを押しながら話し、離すとカーソル位置に文字が入ります。録音音声の文字起こしはMac内で行います。
 
-## 初回の起動と許可
+メニューバーから、長押しとトグルの録音、マイク、モデル、フィラー除去、ユーザー辞書、テキスト履歴を設定できます。 [操作デモ（初期版）](docs/demo/voiceinput-demo.mp4)
 
-1. Finderで `build/VoiceInput.app` の **VoiceInput** をダブルクリックします。画面右上のメニューバーにマイクのアイコンが出ます。
-2. アイコンをクリックし、「マイクを許可…」を選び、macOSの確認で **許可** をクリックします。
-3. 「アクセシビリティを許可…」を選び、システム設定の「プライバシーとセキュリティ → アクセシビリティ」で **VoiceInput** をオンにします。一覧に無ければ「＋」で起動したVoiceInputを選びます。許可を検出すると、メニューバーの警告アイコンが消えます。「入力監視の設定を開く…」が表示された場合は、そちらでVoiceInputも許可します。macOSから再起動を案内された場合は、VoiceInputを終了して同じ場所から開き直してください。
-4. Macの「メモ」で本文にカーソルを置きます。スペースキーの右側にある **右⌘** を押し、録音表示が出たら「今日は日本語の音声入力を試します」と話します。キーを離すと入力されます。次に普段使うSlackなどの入力欄や、かな入力中にも同じ操作を試せます。
+## 動作環境とビルド
 
-## 使い方
-
-- メニュー上部で「押している間だけ録音」か「押して開始／もう一度押して終了」を選べます。後者はキーを離した時点で開始・終了します。録音中はEscで取り消せます。
-- 「マイク」で内蔵マイクや接続中の機器を選べます。既定は「システムの入力に従う」です。選んだ機器が外れると既定に戻ります。
-- 「録音キー」「文字起こしモデル」「フィラーを除去」はメニューから選べます。通常はNanoを使います。2BはこのMacでは数秒の音声でも文字起こしに約10〜12秒かかり、5分間使わないとメモリから外れます。
-- 「ユーザー辞書を編集…」で開くファイルに、認識された語と正しい表記をタブ区切りで1行ずつ書きます。たとえば「ぎっとはぶ」、タブ、「GitHub」の順に書いて保存すると、次の文字起こしから反映されます。1〜2文字のひらがななどは別の語の一部にも一致しやすいため、長めの語を登録してください。
-- 「履歴」から直近5件をコピーできます。「すべて表示・検索…」で全件表示、テキスト・アプリ名による検索、個別・全件削除ができます。既定は30日間の保存で、7日・無期限にも変更できます。「履歴を保存」を外すと新規保存が止まります。既存分は一覧から削除できます。
-- 履歴には文字起こしテキスト、日時、入力先アプリ名だけをMac内に保存します。自動入力できなかった結果も保存対象です。macOSが保護した入力では録音や結果の保存を中止します。
-- 自動入力されなかったら、「直前の文字起こしをコピー」を使って手動で貼り付けられます。貼り付け時に元のクリップボード内容が入る場合は「貼り付け後の待ち時間」を長くして試してください。
-- 自動入力後は読めたクリップボード内容を復元します。元の内容が50 MBを超える場合は文字起こし結果がクリップボードに残ります。
-- 毎回起動する場合は、アプリを置く場所を決めてから「ログイン時に起動」をオンにします。許可待ちになったら、メニューの「ログイン項目の設定を開く…」から許可します。
-
-## ビルドと検証
-
-Apple Silicon MacのCommand Line Tools（Swift 6.2）で確認済みです。リポジトリのフォルダで実行します。
+Apple Silicon搭載のMacとSwift 6.2以降が必要です。対象はmacOS 14以降で、動作確認にはmacOS 27.2.1とCommand Line Toolsを使用しました。
 
 ```sh
+git clone https://github.com/HarutoKariya/voice-input.git
+cd voice-input
 scripts/build-app.sh
-swift run VoiceInputChecks
-swift run -c release VoiceInputCLI /path/to/audio.wav
-swift run -c release VoiceInputCLI --model 2b --mode verbatim /path/to/audio.wav
 ```
 
-起動済みなら、再ビルドの前にメニューから終了してください。ビルド直後のアプリは `build/VoiceInput.app` にあります。モデルは `~/Library/Application Support/VoiceInput/Models/` に保存します。
+Finderで `build/VoiceInput.app` を開き、メニューバーのアイコンからマイクとアクセシビリティを許可してください。モデル重みは同梱せず、各モデルを初めて使うときにダウンロードします。
 
-このMacでは現在アドホック署名のため、再ビルド後にアクセシビリティの許可が切れる場合があります。そのときはアクセシビリティ一覧で以前のVoiceInputを選び、「−」で外し、同じ場所の新しいVoiceInputを「＋」で指定してオンにします。
+自動チェックは `swift run VoiceInputChecks` で実行できます。 [設計と検証結果](docs/DESIGN.md)
 
-同じ署名を使い続ける場合は、キーチェーンアクセスの「証明書アシスタント → 証明書を作成…」で、名前を **VoiceInput Local Dev**、IDの種類を「自己署名ルート」、証明書の種類を「コード署名」にして作成します。そのMacで `security find-identity -v -p codesigning` に証明書が表示される状態で再ビルドすると、スクリプトが証明書を使用します。別の名前を使う場合は `VOICEINPUT_SIGN_IDENTITY` を指定できます。 [Appleの証明書作成手順](https://support.apple.com/en-mide/guide/keychain-access/kyca8916/mac)
+## ライセンス
 
-計測値と未確認項目は設計書の第8章を参照してください。 [設計書](docs/DESIGN.md)
+**VoiceInput本体のライセンスは未定です。**
+
+- FluidAudio は Apache-2.0 です。 [FluidAudio のライセンス](https://github.com/FluidInference/FluidAudio/blob/4f2da071b5c4d2fd948676163fb55a4a78e5de3c/LICENSE)
+- Cohere Transcribe 2.0 の Nano と 2B は Apache-2.0 です。 [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)・[2B](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
