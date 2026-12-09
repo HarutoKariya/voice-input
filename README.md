@@ -20,7 +20,7 @@ Finderで `build/VoiceInput.app` を開き、メニューバーのアイコン�
 
 ## ライセンス
 
-**VoiceInput本体のライセンスは未定です。**
+VoiceInput本体は [MIT License](LICENSE) です。
 
 - FluidAudio は Apache-2.0 です。 [FluidAudio のライセンス](https://github.com/FluidInference/FluidAudio/blob/4f2da071b5c4d2fd948676163fb55a4a78e5de3c/LICENSE)
 - Cohere Transcribe 2.0 の Nano と 2B は Apache-2.0 です。 [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)・[2B](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
