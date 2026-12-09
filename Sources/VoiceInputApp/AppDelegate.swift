@@ -1,10 +1,12 @@
 import AppKit
+import VoiceInputCore
 
-@main @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let coordinator = AppCoordinator()
     private var menu: MenuBarController?
 
-    static func main() {
+    public static func run() {
+        FluidAudioEngine.suppressVerboseLogs()
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.setActivationPolicy(.accessory)
@@ -12,12 +14,12 @@ import AppKit
         withExtendedLifetime(delegate) { app.run() }
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    public func applicationDidFinishLaunching(_ notification: Notification) {
         menu = MenuBarController(app: coordinator)
         coordinator.start()
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    public func applicationWillTerminate(_ notification: Notification) {
         coordinator.close()
     }
 }

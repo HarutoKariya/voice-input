@@ -31,6 +31,10 @@ public actor FluidAudioEngine: TranscriptionEngine {
         computeUnits = useGPU ? .cpuAndGPU : .cpuAndNeuralEngine
     }
 
+    package static func suppressVerboseLogs() {
+        AppLogger.minimumLevel = .warning
+    }
+
     public func prepare(model: VoiceModel, progress: (@Sendable (Int, Int) -> Void)? = nil) async throws {
         guard loaded?.model != model.cohere else { return }
         loaded = nil

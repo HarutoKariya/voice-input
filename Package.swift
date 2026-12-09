@@ -12,7 +12,8 @@ let package = Package(
         ),
     ],
     targets: [
-        .executableTarget(name: "VoiceInputApp", dependencies: ["VoiceInputCore"]),
+        .executableTarget(name: "VoiceInputApp", dependencies: ["VoiceInputAppSupport"], path: "Sources/VoiceInputLauncher"),
+        .target(name: "VoiceInputAppSupport", dependencies: ["VoiceInputCore"], path: "Sources/VoiceInputApp"),
         .target(
             name: "VoiceInputCore",
             dependencies: [.product(name: "FluidAudio", package: "FluidAudio")]
@@ -20,6 +21,10 @@ let package = Package(
         .executableTarget(
             name: "VoiceInputCLI",
             dependencies: ["VoiceInputCore", .product(name: "FluidAudio", package: "FluidAudio")]
+        ),
+        .executableTarget(
+            name: "VoiceInputChecks", dependencies: ["VoiceInputAppSupport", "VoiceInputCore"],
+            path: "Tests/VoiceInputTests"
         ),
     ]
 )

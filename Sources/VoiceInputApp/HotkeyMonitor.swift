@@ -3,7 +3,7 @@ import Carbon
 import CoreGraphics
 import IOKit.hidsystem
 
-enum Hotkey: String, CaseIterable {
+package enum Hotkey: String, CaseIterable {
     case rightCommand, rightOption, optionSpace
 
     var title: String {
@@ -31,14 +31,16 @@ enum Hotkey: String, CaseIterable {
     }
 }
 
-enum HotkeyAction { case press, release, cancel }
+package enum HotkeyAction { case press, release, chord, cancel }
 
-@MainActor final class HotkeyMonitor {
-    var onAction: ((HotkeyAction) -> Void)?
+@MainActor package final class HotkeyMonitor {
+    package init() {}
+    package var onAction: ((HotkeyAction) -> Void)?
     var hotkey = Hotkey.rightCommand {
         didSet { pressed = false }
     }
     private var pressed = false
+    private var heldKeys: Set<Int64> = []
     private var suppressSpaceKeyUp = false
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -74,6 +76,7 @@ enum HotkeyAction { case press, release, cancel }
         source = nil
         tap = nil
         pressed = false
+        heldKeys.removeAll()
         suppressSpaceKeyUp = false
     }
 
@@ -82,15 +85,18 @@ enum HotkeyAction { case press, release, cancel }
         DispatchQueue.main.async { [weak self] in self?.onAction?(action) }
     }
 
-    private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
+    package func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             pressed = false
+            heldKeys.removeAll()
             suppressSpaceKeyUp = false
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             emit(.cancel)
             return false
         }
         let code = event.getIntegerValueField(.keyboardEventKeycode)
+        if type == .keyDown { heldKeys.insert(code) }
+        if type == .keyUp { heldKeys.remove(code) }
         let modifiers = event.flags.intersection([.maskAlternate, .maskCommand, .maskControl, .maskShift, .maskSecondaryFn])
         if type == .keyUp && code == kVK_Space && suppressSpaceKeyUp {
             suppressSpaceKeyUp = false
@@ -100,7 +106,9 @@ enum HotkeyAction { case press, release, cancel }
             }
             return true
         }
-        if hotkey == .optionSpace && type == .keyDown && code == hotkey.keyCode && modifiers == .maskAlternate {
+        if type == .keyDown && code == kVK_Space && suppressSpaceKeyUp { return true }
+        if hotkey == .optionSpace && type == .keyDown && code == hotkey.keyCode
+            && modifiers == .maskAlternate && heldKeys.count == 1 {
             if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                 pressed = true
                 suppressSpaceKeyUp = true
@@ -115,7 +123,8 @@ enum HotkeyAction { case press, release, cancel }
             if !down && pressed {
                 pressed = false
                 emit(.release)
-            } else if down && !pressed && modifiers == ownFlag && event.flags.rawValue & leftMask == 0 {
+            } else if down && !pressed && modifiers == ownFlag && event.flags.rawValue & leftMask == 0
+                && heldKeys.isEmpty {
                 pressed = true
                 emit(.press)
             }
@@ -126,7 +135,7 @@ enum HotkeyAction { case press, release, cancel }
             emit(.cancel)
         } else if pressed && (type == .keyDown || type == .flagsChanged) {
             pressed = false
-            emit(.cancel)
+            emit(.chord)
         }
         return false
     }

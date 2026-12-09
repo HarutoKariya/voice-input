@@ -1,0 +1,3 @@
+import VoiceInputAppSupport
+
+AppDelegate.run()

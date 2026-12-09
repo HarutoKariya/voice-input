@@ -7,7 +7,7 @@ import VoiceInputCore
 private final class RecordingBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private let converter: AVAudioConverter
-    private let output: AVAudioPCMBuffer
+    private var output: AVAudioPCMBuffer
     private var samples: [Float] = []
     private var currentLevel: Float = 0
     private var stopped = false
@@ -28,7 +28,14 @@ private final class RecordingBuffer: @unchecked Sendable {
 
     func append(_ input: AVAudioPCMBuffer) {
         lock.withLock {
-            guard !stopped, samples.count < limit else { return }
+            guard !stopped, samples.count < limit, input.format == converter.inputFormat else { return }
+            let ratio = converter.outputFormat.sampleRate / input.format.sampleRate
+            let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * ratio)) + 256
+            if capacity > output.frameCapacity {
+                guard let expanded = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity)
+                else { return }
+                output = expanded
+            }
             nonisolated(unsafe) var supplied = false
             nonisolated(unsafe) let pcm = input
             let status = converter.convert(to: output, error: nil) { _, status in
@@ -90,7 +97,7 @@ private final class RecordingBuffer: @unchecked Sendable {
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 guard let self, self.engine.map(ObjectIdentifier.init) == engineID else { return }
                 self.onDeviceChange?()
             }
