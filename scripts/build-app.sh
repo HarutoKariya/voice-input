@@ -12,10 +12,25 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$bin_dir/VoiceInputApp" "$app/Contents/MacOS/VoiceInput"
 install -m 644 Resources/Info.plist "$app/Contents/Info.plist"
 
-identity="${VOICEINPUT_SIGN_IDENTITY:-VoiceInput Local Dev}"
-if ! security find-identity -v -p codesigning | grep -F "\"$identity\"" >/dev/null; then
+identity_selector="${VOICEINPUT_SIGN_IDENTITY:-VoiceInput Local Dev}"
+# Self-signed local identities can sign successfully without a trusted root.
+# Resolve the exact name (or SHA-1 fingerprint) to a unique signing identity.
+identities="$(security find-identity -p codesigning)"
+identity="$(awk -v wanted="$identity_selector" '
+    $2 ~ /^[[:xdigit:]]+$/ && length($2) == 40 {
+        split($0, fields, "\"")
+        if ((fields[2] == wanted || toupper($2) == toupper(wanted)) && !seen[$2]++) {
+            print $2
+        }
+    }
+' <<< "$identities")"
+if [[ "$identity" == *$'\n'* ]]; then
+    printf '同名の署名用証明書が複数あります。VOICEINPUT_SIGN_IDENTITY に SHA-1 を指定してください。\n' >&2
+    exit 1
+fi
+if [[ -z "$identity" ]]; then
     if [[ -n "${VOICEINPUT_SIGN_IDENTITY:-}" ]]; then
-        printf '署名用証明書が見つかりません: %s\n' "$identity" >&2
+        printf '署名用証明書が見つかりません: %s\n' "$identity_selector" >&2
         exit 1
     fi
     identity=-
