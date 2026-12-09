@@ -20,8 +20,8 @@ import VoiceInputCore
     }
 
     func render() {
-        let icon: String
-        let title: String
+        var icon: String
+        var title: String
         switch app.state {
         case .idle:
             icon = "mic"
@@ -43,6 +43,14 @@ import VoiceInputCore
             icon = "exclamationmark.triangle"
             title = message
         }
+        if let warning = app.permissions.warning {
+            icon = "exclamationmark.triangle"
+            if case .loading = app.state {
+                title = "\(warning) \(title)"
+            } else {
+                title = warning
+            }
+        }
         status.title = title
         item.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: title)
         item.button?.contentTintColor = app.state == .recording ? .systemRed : nil
@@ -53,12 +61,12 @@ import VoiceInputCore
         app.refreshPermissions()
         menu.removeAllItems()
         menu.addItem(status)
-        if !PermissionManager.microphone {
+        if !app.permissions.microphone {
             add("マイクを許可…", action: #selector(mic))
         }
-        if !PermissionManager.accessibility {
+        if !app.permissions.accessibility {
             add("アクセシビリティを許可…", action: #selector(accessibility))
-        } else if !app.hotkey.isRunning {
+        } else if !app.permissions.hotkeyRunning {
             add("入力監視の設定を開く…", action: #selector(inputMonitoring))
         }
         menu.addItem(.separator())
@@ -111,7 +119,12 @@ import VoiceInputCore
         }
     }
 
-    @objc private func mic() { Task { await PermissionManager.requestMicrophone() } }
+    @objc private func mic() {
+        Task {
+            await PermissionManager.requestMicrophone()
+            app.refreshPermissions()
+        }
+    }
     @objc private func accessibility() { PermissionManager.requestAccessibility() }
     @objc private func inputMonitoring() { PermissionManager.openSettings("Privacy_ListenEvent") }
     @objc private func copyLatest() { app.copyLatest() }

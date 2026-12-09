@@ -29,6 +29,9 @@ import VoiceInputCore
     private var unloadTimer: Task<Void, Never>?
     private var unloading: Task<Void, Never>?
     private let idleTime: Duration
+    private let permissionProbe: (() -> PermissionStatus)?
+    private var permissionRetry: Task<Void, Never>?
+    package private(set) var permissions = PermissionStatus(accessibility: false, microphone: false, hotkeyRunning: false)
     private var target: TextInserter.Target?
     package private(set) var ready = false
     private var toggleArmed = false
@@ -36,12 +39,15 @@ import VoiceInputCore
     var changed: (() -> Void)?
 
     package init(engine: any TranscriptionEngine = FluidAudioEngine(),
-         settings: SettingsStore = SettingsStore(), idleTime: Duration = .seconds(300)) {
+         settings: SettingsStore = SettingsStore(), idleTime: Duration = .seconds(300),
+         permissionProbe: (() -> PermissionStatus)? = nil) {
         self.engine = engine
         self.settings = settings
         self.idleTime = idleTime
+        self.permissionProbe = permissionProbe
         hotkey.hotkey = settings.hotkey
         hotkey.onAction = { [weak self] action in self?.handle(action) }
+        hotkey.consumesEscape = { [weak self] in self?.state == .recording }
         recorder.onDeviceChange = { [weak self] in
             guard let self, self.state == .recording else { return }
             self.cancel()
@@ -49,21 +55,51 @@ import VoiceInputCore
         }
     }
 
-    func start() {
+    package func start() {
         refreshPermissions()
         if settings.model == .nano { prepareSelectedModel() }
     }
 
     func refreshPermissions() {
-        if PermissionManager.accessibility {
-            hotkey.start()
-        } else if hotkey.isRunning {
-            hotkey.stop()
-            cancel()
+        let updated = permissionProbe?() ?? systemPermissions()
+        if updated != permissions {
+            permissions = updated
+            if state == .recording && updated.warning != nil {
+                cancel()
+            } else if updated.microphone && state == .error(PermissionStatus.microphoneWarning) {
+                state = .idle
+            } else {
+                changed?()
+            }
+        }
+        if updated.warning == nil {
+            permissionRetry?.cancel()
+            permissionRetry = nil
+        } else if permissionRetry == nil {
+            permissionRetry = Task { [weak self] in
+                while self != nil && !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(1)) }
+                    catch { return }
+                    self?.refreshPermissions()
+                }
+            }
         }
     }
 
+    private func systemPermissions() -> PermissionStatus {
+        let accessible = PermissionManager.accessibility
+        if accessible {
+            hotkey.start()
+        } else {
+            hotkey.stop()
+        }
+        return PermissionStatus(accessibility: accessible, microphone: PermissionManager.microphone,
+                                hotkeyRunning: hotkey.isRunning)
+    }
+
     package func close() {
+        permissionRetry?.cancel()
+        permissionRetry = nil
         hotkey.stop()
         cancel()
         unloadTimer?.cancel()
@@ -153,7 +189,10 @@ import VoiceInputCore
         fail("ログイン項目を変更できませんでした。システム設定で確認してください。")
     }
 
-    func handle(_ action: HotkeyAction) {
+    package func handle(_ action: HotkeyAction) {
+        if action == .cancel && permissions.hotkeyRunning && !hotkey.isRunning && permissionProbe == nil {
+            refreshPermissions()
+        }
         if settings.mode == .toggle {
             switch action {
             case .press:
@@ -162,7 +201,7 @@ import VoiceInputCore
                 guard toggleArmed else { return }
                 toggleArmed = false
                 if state == .recording { finishRecording() }
-                else if PermissionManager.microphone { beginRecording() }
+                else { beginRecording() }
             case .chord:
                 toggleArmed = false
             case .cancel:
@@ -172,17 +211,23 @@ import VoiceInputCore
         }
         switch action {
         case .press:
-            guard state.allowsSettings, PermissionManager.microphone else { return }
+            guard state.allowsSettings else { return }
             holdTask?.cancel()
             holdTask = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(Int(RecordingRules.minimumHoldSeconds * 1000))) }
                 catch { return }
+                self?.holdTask = nil
                 self?.beginRecording()
             }
         case .release:
+            let wasPending = holdTask != nil
             holdTask?.cancel()
             holdTask = nil
-            if state == .recording { finishRecording() }
+            if state == .recording {
+                finishRecording()
+            } else if wasPending && state.allowsSettings && !permissions.microphone {
+                fail(PermissionStatus.microphoneWarning)
+            }
         case .chord, .cancel:
             cancel()
         }
@@ -190,6 +235,12 @@ import VoiceInputCore
 
     private func beginRecording() {
         guard state.allowsSettings else { return }
+        refreshPermissions()
+        guard permissions.microphone else {
+            fail(PermissionStatus.microphoneWarning)
+            return
+        }
+        guard permissions.warning == nil else { return }
         do {
             target = TextInserter.Target.current()
             try recorder.start()

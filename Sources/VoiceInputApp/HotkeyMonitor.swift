@@ -34,21 +34,33 @@ package enum Hotkey: String, CaseIterable {
 package enum HotkeyAction { case press, release, chord, cancel }
 
 @MainActor package final class HotkeyMonitor {
-    package init() {}
+    package init(isKeyDown: @escaping (CGKeyCode) -> Bool = {
+        CGEventSource.keyState(.combinedSessionState, key: $0)
+    }) {
+        self.isKeyDown = isKeyDown
+    }
     package var onAction: ((HotkeyAction) -> Void)?
-    var hotkey = Hotkey.rightCommand {
+    package var consumesEscape: (() -> Bool)?
+    package var hotkey = Hotkey.rightCommand {
         didSet { pressed = false }
     }
+    private let isKeyDown: (CGKeyCode) -> Bool
     private var pressed = false
     private var heldKeys: Set<Int64> = []
     private var suppressSpaceKeyUp = false
+    private var suppressEscapeKeyUp = false
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    var isRunning: Bool { tap != nil }
+    var isRunning: Bool { tap.map { CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) } ?? false }
 
     func start() {
-        guard tap == nil else { return }
-        let mask = [CGEventType.flagsChanged, .keyDown, .keyUp].reduce(CGEventMask(0)) {
+        guard !isRunning else { return }
+        if tap != nil { stop() }
+        let mask = [
+            CGEventType.flagsChanged, .keyDown, .keyUp,
+            .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+        ].reduce(CGEventMask(0)) {
             $0 | (1 << $1.rawValue)
         }
         guard let tap = CGEvent.tapCreate(
@@ -78,6 +90,7 @@ package enum HotkeyAction { case press, release, chord, cancel }
         pressed = false
         heldKeys.removeAll()
         suppressSpaceKeyUp = false
+        suppressEscapeKeyUp = false
     }
 
     private func emit(_ action: HotkeyAction) {
@@ -90,12 +103,30 @@ package enum HotkeyAction { case press, release, chord, cancel }
             pressed = false
             heldKeys.removeAll()
             suppressSpaceKeyUp = false
+            suppressEscapeKeyUp = false
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             emit(.cancel)
             return false
         }
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown,
+             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            if pressed {
+                pressed = false
+                emit(.chord)
+            }
+            return false
+        default: break
+        }
         let code = event.getIntegerValueField(.keyboardEventKeycode)
-        if type == .keyDown { heldKeys.insert(code) }
+        let repeated = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        if type == .keyDown {
+            if hotkey == .optionSpace && code == kVK_Space && !repeated {
+                suppressSpaceKeyUp = false
+                discardReleasedKeys()
+            }
+            heldKeys.insert(code)
+        }
         if type == .keyUp { heldKeys.remove(code) }
         let modifiers = event.flags.intersection([.maskAlternate, .maskCommand, .maskControl, .maskShift, .maskSecondaryFn])
         if type == .keyUp && code == kVK_Space && suppressSpaceKeyUp {
@@ -109,7 +140,7 @@ package enum HotkeyAction { case press, release, chord, cancel }
         if type == .keyDown && code == kVK_Space && suppressSpaceKeyUp { return true }
         if hotkey == .optionSpace && type == .keyDown && code == hotkey.keyCode
             && modifiers == .maskAlternate && heldKeys.count == 1 {
-            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            if !repeated {
                 pressed = true
                 suppressSpaceKeyUp = true
                 emit(.press)
@@ -123,20 +154,38 @@ package enum HotkeyAction { case press, release, chord, cancel }
             if !down && pressed {
                 pressed = false
                 emit(.release)
-            } else if down && !pressed && modifiers == ownFlag && event.flags.rawValue & leftMask == 0
-                && heldKeys.isEmpty {
-                pressed = true
-                emit(.press)
+            } else if down && !pressed && modifiers == ownFlag && event.flags.rawValue & leftMask == 0 {
+                discardReleasedKeys()
+                if heldKeys.isEmpty {
+                    pressed = true
+                    emit(.press)
+                }
             }
             return false
         }
+        if pressed && hotkey == .optionSpace && type == .flagsChanged && !modifiers.contains(.maskAlternate) {
+            pressed = false
+            emit(.release)
+            return false
+        }
+        if type == .keyUp && code == kVK_Escape && suppressEscapeKeyUp {
+            suppressEscapeKeyUp = false
+            return true
+        }
         if type == .keyDown && code == kVK_Escape {
+            if repeated && suppressEscapeKeyUp { return true }
+            suppressEscapeKeyUp = consumesEscape?() ?? false
             pressed = false
             emit(.cancel)
+            return suppressEscapeKeyUp
         } else if pressed && (type == .keyDown || type == .flagsChanged) {
             pressed = false
             emit(.chord)
         }
         return false
+    }
+
+    private func discardReleasedKeys() {
+        heldKeys = heldKeys.filter { isKeyDown(CGKeyCode($0)) }
     }
 }

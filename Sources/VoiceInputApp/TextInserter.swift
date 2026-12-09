@@ -3,16 +3,15 @@ import ApplicationServices
 import Carbon
 import OSLog
 
-@MainActor final class TextInserter {
+@MainActor package final class TextInserter {
     struct Target {
         let pid: pid_t
-        let element: AXUIElement?
 
         static func current() -> Self? {
             guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                   pid != ProcessInfo.processInfo.processIdentifier
             else { return nil }
-            return Self(pid: pid, element: focusedElement(pid))
+            return Self(pid: pid)
         }
 
         private static func focusedElement(_ pid: pid_t) -> AXUIElement? {
@@ -25,29 +24,49 @@ import OSLog
             return (element as! AXUIElement)
         }
 
-        var stillFocused: Bool {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                  !IsSecureEventInputEnabled() else { return false }
-            guard let element else { return true }
-            guard let current = Self.focusedElement(pid), CFEqual(element, current) else { return false }
-            var subrole: CFTypeRef?
-            AXUIElementCopyAttributeValue(current, kAXSubroleAttribute as CFString, &subrole)
-            return (subrole as? String) != (kAXSecureTextFieldSubrole as String)
+        var isFrontmostAndNonSecure: Bool {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()
+        }
+
+        var allowsPaste: Bool {
+            guard isFrontmostAndNonSecure else { return false }
+            // Electron can publish a new AX element for the same focused input.
+            // Inspect the current role once, immediately before writing to the pasteboard.
+            if let element = Self.focusedElement(pid) {
+                var subrole: CFTypeRef?
+                AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+                if (subrole as? String) == (kAXSecureTextFieldSubrole as String) { return false }
+            }
+            return isFrontmostAndNonSecure
         }
     }
 
     private let logger = Logger(subsystem: "local.voiceinput", category: "pasteboard")
+    private let pasteboard: NSPasteboard
     private let maxBackupBytes = 50_000_000
     private var pendingRestore: (count: Int, items: [NSPasteboardItem])?
 
+    package init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+    }
+
     func insert(_ text: String, target: Target?, delayMs: Int) async -> Bool {
-        guard let target, target.stillFocused, CGPreflightPostEventAccess(),
+        guard let target, target.isFrontmostAndNonSecure, CGPreflightPostEventAccess(),
               let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
         else { return false }
-        let pasteboard = NSPasteboard.general
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        return await paste(text, delayMs: delayMs, canPaste: { target.allowsPaste }) {
+            down.post(tap: .cgAnnotatedSessionEventTap)
+            up.post(tap: .cgAnnotatedSessionEventTap)
+        }
+    }
+
+    package func paste(_ text: String, delayMs: Int, canPaste: () -> Bool, post: () -> Void) async -> Bool {
         let count = pasteboard.changeCount
-        guard let original = backup(pasteboard), pasteboard.changeCount == count, target.stillFocused,
+        let original = backup(pasteboard.pasteboardItems ?? [])
+        guard pasteboard.changeCount == count, canPaste(),
               pasteboard.changeCount == count
         else { return false }
 
@@ -58,15 +77,12 @@ import OSLog
         }
         pasteboard.clearContents()
         let written = pasteboard.writeObjects([item])
-        pendingRestore = (pasteboard.changeCount, original)
+        pendingRestore = original.map { (pasteboard.changeCount, $0) }
         guard written else {
             restore()
             return false
         }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        down.post(tap: .cgAnnotatedSessionEventTap)
-        up.post(tap: .cgAnnotatedSessionEventTap)
+        post()
         try? await Task.sleep(for: .milliseconds(delayMs))
         restore()
         return true
@@ -75,7 +91,6 @@ import OSLog
     func restore() {
         guard let pendingRestore else { return }
         self.pendingRestore = nil
-        let pasteboard = NSPasteboard.general
         guard pasteboard.changeCount == pendingRestore.count else { return }
         pasteboard.clearContents()
         if !pendingRestore.items.isEmpty {
@@ -83,21 +98,22 @@ import OSLog
         }
     }
 
-    private func backup(_ pasteboard: NSPasteboard) -> [NSPasteboardItem]? {
+    package func backup(_ sources: [NSPasteboardItem]) -> [NSPasteboardItem]? {
+        let promisedTypes = Set(NSFilePromiseReceiver.readableDraggedTypes)
         var remaining = maxBackupBytes
         var items: [NSPasteboardItem] = []
-        for source in pasteboard.pasteboardItems ?? [] {
+        for source in sources {
             let item = NSPasteboardItem()
             for type in source.types {
-                guard let data = source.data(forType: type), data.count <= remaining,
-                      item.setData(data, forType: type)
-                else {
-                    logger.warning("Clipboard backup unavailable or larger than 50 MB; skipped automatic paste")
+                guard !promisedTypes.contains(type.rawValue),
+                      let data = source.data(forType: type) else { continue }
+                guard data.count <= remaining else {
+                    logger.warning("Clipboard exceeds 50 MB; pasting without restoring the previous clipboard")
                     return nil
                 }
-                remaining -= data.count
+                if item.setData(data, forType: type) { remaining -= data.count }
             }
-            items.append(item)
+            if !item.types.isEmpty { items.append(item) }
         }
         return items
     }

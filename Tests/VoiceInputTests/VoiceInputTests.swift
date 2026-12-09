@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 import IOKit.hidsystem
@@ -18,8 +19,15 @@ func require<T>(_ optional: T?, file: StaticString = #file, line: UInt = #line) 
         silenceGateRejectsEmptyAndQuietRecordings()
         preferencesPersistAcrossStoreInstances()
         await rightCommandAllowsTheNormalPasteShortcut()
+        await rightCommandAllowsMouseShortcuts()
+        await droppedKeyUpDoesNotDisableRecordingKey()
+        await optionSpaceEndsWhenOptionIsReleasedAndEscapeCanBeConsumed()
+        await clipboardSkipsUnavailableTypesAndRestoresReadableData()
+        await oversizedClipboardStillAllowsPaste()
+        await pasteChecksTargetOnceAndPreservesNewCopies()
+        try await permissionsRecoverWithoutOpeningTheMenu()
         try await modelLoadingIsExclusiveAndLargeModelUnloadsAndReloads()
-        print("4 checks passed")
+        print("11 checks passed")
     }
 }
 
@@ -70,10 +78,179 @@ func silenceGateRejectsEmptyAndQuietRecordings() {
     check(!monitor.handle(.flagsChanged, commandUp))
     check(!monitor.handle(.flagsChanged, commandDown))
     check(!monitor.handle(.flagsChanged, commandUp))
+    await flushHotkeyActions()
+    check(actions == [.press, .chord, .press, .release])
+}
+
+@MainActor private func flushHotkeyActions() async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
         DispatchQueue.main.async { continuation.resume() }
     }
-    check(actions == [.press, .chord, .press, .release])
+}
+
+private func keyEvent(_ code: Int, down: Bool, flags: CGEventFlags = []) -> CGEvent {
+    let event = require(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down))
+    event.flags = flags
+    return event
+}
+
+private let rightCommandFlags: CGEventFlags = [.maskCommand, CGEventFlags(rawValue: UInt64(NX_DEVICERCMDKEYMASK))]
+
+@MainActor func rightCommandAllowsMouseShortcuts() async {
+    let monitor = HotkeyMonitor()
+    var actions: [HotkeyAction] = []
+    monitor.onAction = { actions.append($0) }
+    let down = keyEvent(kVK_RightCommand, down: true, flags: rightCommandFlags)
+    let up = keyEvent(kVK_RightCommand, down: false)
+    let mouse = require(CGEvent(source: nil))
+    let types: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown,
+                               .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+    for type in types {
+        check(!monitor.handle(.flagsChanged, down))
+        check(!monitor.handle(type, mouse))
+        check(!monitor.handle(.flagsChanged, up))
+    }
+    await flushHotkeyActions()
+    check(actions == types.flatMap { _ in [.press, .chord] })
+}
+
+@MainActor func droppedKeyUpDoesNotDisableRecordingKey() async {
+    var keyStillDown = true
+    let monitor = HotkeyMonitor(isKeyDown: { $0 == CGKeyCode(kVK_ANSI_V) && keyStillDown })
+    var actions: [HotkeyAction] = []
+    monitor.onAction = { actions.append($0) }
+    let down = keyEvent(kVK_RightCommand, down: true, flags: rightCommandFlags)
+    let up = keyEvent(kVK_RightCommand, down: false)
+    check(!monitor.handle(.keyDown, keyEvent(kVK_ANSI_V, down: true)))
+    check(!monitor.handle(.flagsChanged, down))
+    check(!monitor.handle(.flagsChanged, up))
+    keyStillDown = false
+    check(!monitor.handle(.flagsChanged, down))
+    check(!monitor.handle(.flagsChanged, up))
+    await flushHotkeyActions()
+    check(actions == [.press, .release])
+}
+
+@MainActor func optionSpaceEndsWhenOptionIsReleasedAndEscapeCanBeConsumed() async {
+    let monitor = HotkeyMonitor()
+    monitor.hotkey = .optionSpace
+    var actions: [HotkeyAction] = []
+    monitor.onAction = { actions.append($0) }
+    check(monitor.handle(.keyDown, keyEvent(kVK_Space, down: true, flags: .maskAlternate)))
+    check(!monitor.handle(.flagsChanged, keyEvent(kVK_Option, down: false)))
+    check(monitor.handle(.keyUp, keyEvent(kVK_Space, down: false)))
+    monitor.consumesEscape = { true }
+    check(monitor.handle(.keyDown, keyEvent(kVK_Escape, down: true)))
+    monitor.consumesEscape = { false }
+    check(monitor.handle(.keyUp, keyEvent(kVK_Escape, down: false)))
+    check(!monitor.handle(.keyDown, keyEvent(kVK_Escape, down: true)))
+    check(!monitor.handle(.keyUp, keyEvent(kVK_Escape, down: false)))
+    await flushHotkeyActions()
+    check(actions == [.press, .release, .cancel, .cancel])
+}
+
+private final class UnavailableData: NSObject, NSPasteboardItemDataProvider {
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {}
+}
+
+@MainActor func clipboardSkipsUnavailableTypesAndRestoresReadableData() async {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let inserter = TextInserter(pasteboard: board)
+    let promise = NSPasteboard.PasteboardType(require(NSFilePromiseReceiver.readableDraggedTypes.first))
+    let missing = NSPasteboard.PasteboardType("local.voiceinput.tests.unavailable")
+    let original = NSPasteboardItem()
+    let provider = UnavailableData()
+    check(original.setString("元のテキスト", forType: .string))
+    check(original.setData(Data([1, 2, 3]), forType: .png))
+    check(original.setString("未確定ファイル", forType: promise))
+    check(original.setDataProvider(provider, forTypes: [missing]))
+    check(original.data(forType: missing) == nil)
+    let saved = require(inserter.backup([original]).flatMap(\.first))
+    check(Set(saved.types) == [.string, .png])
+    check(board.writeObjects([original]))
+    var posted = false
+    check(await inserter.paste("音声入力", delayMs: 0, canPaste: { true }) {
+        posted = true
+        check(board.string(forType: .string) == "音声入力")
+    })
+    check(posted)
+    check(board.string(forType: .string) == "元のテキスト")
+    check(board.pasteboardItems?.first?.data(forType: .png) == Data([1, 2, 3]))
+    check(board.pasteboardItems?.first?.data(forType: promise) == nil)
+}
+
+@MainActor func oversizedClipboardStillAllowsPaste() async {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let inserter = TextInserter(pasteboard: board)
+    let original = NSPasteboardItem()
+    check(original.setData(Data(count: 50_000_001), forType: .png))
+    check(board.writeObjects([original]))
+    var posted = false
+    check(await inserter.paste("音声入力", delayMs: 0, canPaste: { true }) { posted = true })
+    check(posted)
+    check(board.string(forType: .string) == "音声入力")
+    check(board.pasteboardItems?.first?.data(forType: .png) == nil)
+}
+
+@MainActor func pasteChecksTargetOnceAndPreservesNewCopies() async {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let inserter = TextInserter(pasteboard: board)
+    check(board.setString("元のクリップボード", forType: .string))
+    var inspections = 0
+    check(!(await inserter.paste("音声入力", delayMs: 0, canPaste: {
+        inspections += 1
+        return false
+    }) { fatalError("Ineligible target received a paste") }))
+    check(inspections == 1 && board.string(forType: .string) == "元のクリップボード")
+    check(await inserter.paste("音声入力", delayMs: 0, canPaste: { true }) {
+        board.clearContents()
+        check(board.setString("利用者がコピーした内容", forType: .string))
+    })
+    check(board.string(forType: .string) == "利用者がコピーした内容")
+}
+
+@MainActor func permissionsRecoverWithoutOpeningTheMenu() async throws {
+    let suite = "VoiceInputTests.\(UUID().uuidString)"
+    let defaults = require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = SettingsStore(defaults: defaults)
+    settings.model = .large
+    settings.mode = .toggle
+    var observed = PermissionStatus(accessibility: false, microphone: false, hotkeyRunning: false)
+    let app = AppCoordinator(engine: TestEngine(), settings: settings, permissionProbe: { observed })
+    defer { app.close() }
+    app.start()
+    check(app.permissions.warning?.contains("アクセシビリティ") == true)
+    let clock = ContinuousClock()
+    for status in [
+        PermissionStatus(accessibility: true, microphone: false, hotkeyRunning: false),
+        PermissionStatus(accessibility: true, microphone: false, hotkeyRunning: true),
+        PermissionStatus(accessibility: true, microphone: true, hotkeyRunning: true),
+    ] {
+        observed = status
+        let deadline = clock.now + .seconds(3)
+        while app.permissions != status && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        check(app.permissions == status)
+        if !status.hotkeyRunning {
+            check(app.permissions.warning?.contains("入力監視") == true)
+        } else if !status.microphone {
+            app.handle(.press)
+            app.handle(.release)
+            check(app.permissions.warning?.contains("マイク") == true)
+            guard case .error = app.state else { fatalError("No microphone error was shown") }
+            settings.mode = .hold
+            app.handle(.press)
+            app.handle(.release)
+            guard case .error(let message) = app.state else { fatalError("No microphone error was shown") }
+            check(message == app.permissions.warning)
+        }
+    }
+    check(app.permissions.warning == nil && app.state == .idle)
 }
 
 private actor TestEngine: TranscriptionEngine {
