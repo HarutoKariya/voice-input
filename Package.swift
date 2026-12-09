@@ -12,6 +12,7 @@ let package = Package(
         ),
     ],
     targets: [
+        .executableTarget(name: "VoiceInputApp", dependencies: ["VoiceInputCore"]),
         .target(
             name: "VoiceInputCore",
             dependencies: [.product(name: "FluidAudio", package: "FluidAudio")]

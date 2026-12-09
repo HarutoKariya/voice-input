@@ -17,7 +17,7 @@ public enum TranscriptStyle: String, Sendable {
 }
 
 public protocol TranscriptionEngine: Sendable {
-    func prepare(model: VoiceModel, progress: ProgressHandler?) async throws
+    func prepare(model: VoiceModel, progress: (@Sendable (Int, Int) -> Void)?) async throws
     func transcribe(_ samples: [Float], style: TranscriptStyle) async throws -> String
     func unload() async
 }
@@ -31,7 +31,7 @@ public actor FluidAudioEngine: TranscriptionEngine {
         computeUnits = useGPU ? .cpuAndGPU : .cpuAndNeuralEngine
     }
 
-    public func prepare(model: VoiceModel, progress: ProgressHandler? = nil) async throws {
+    public func prepare(model: VoiceModel, progress: (@Sendable (Int, Int) -> Void)? = nil) async throws {
         guard loaded?.model != model.cohere else { return }
         loaded = nil
         let repo = model.cohere.repo
@@ -40,7 +40,11 @@ public actor FluidAudioEngine: TranscriptionEngine {
         let units = computeUnits
         loaded = try await ModelHub.loadWithRecovery(
             repo, directory: cache, requiredFiles: ModelNames.CohereTranscribe.requiredModelsWithWordTimestamps,
-            progressHandler: progress
+            progressHandler: { update in
+                if case let .downloading(done, total) = update.phase {
+                    progress?(done, total)
+                }
+            }
         ) {
             try await CoherePipeline.loadModels(
                 encoderDir: directory, decoderDir: directory, vocabDir: directory,
