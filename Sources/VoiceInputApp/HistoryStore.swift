@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 package enum HistoryRetention: String, CaseIterable {
@@ -49,11 +50,13 @@ package struct HistoryEntry: Codable, Equatable {
         try save(entries)
     }
 
-    package func delete(id: UUID) throws {
+    @discardableResult
+    package func delete(id: UUID) throws -> HistoryEntry? {
         var entries = try load()
-        let previousCount = entries.count
-        entries.removeAll { $0.id == id }
-        if entries.count != previousCount { try save(entries) }
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = entries.remove(at: index)
+        try save(entries)
+        return removed
     }
 
     package func clear() throws {
@@ -79,16 +82,40 @@ package struct HistoryEntry: Codable, Equatable {
     }
 
     private func load() throws -> [HistoryEntry] {
-        do {
-            return try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: file))
-        } catch CocoaError.fileReadNoSuchFile {
-            return []
+        let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return [] }
+            throw Self.posixError()
         }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw Self.posixError() }
+        // Tighten permissions on files created by older app versions as well.
+        if info.st_mode & 0o777 != 0o600 && fchmod(fd, 0o600) != 0 {
+            throw Self.posixError()
+        }
+        return try JSONDecoder().decode([HistoryEntry].self, from: handle.readToEnd() ?? Data())
     }
 
     private func save(_ entries: [HistoryEntry]) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+        let directory = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(entries).write(to: file, options: .atomic)
+        let data = try JSONEncoder().encode(entries)
+        // mkstemp opens a new file with owner-only permissions before any text is written.
+        var name = directory.appending(path: ".history-XXXXXX").path.utf8CString
+        let fd = name.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress!) }
+        guard fd >= 0 else { throw Self.posixError() }
+        let temporary = name.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        defer { _ = unlink(temporary) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try handle.write(contentsOf: data)
+        try handle.close()
+        guard rename(temporary, file.path) == 0 else { throw Self.posixError() }
+    }
+
+    private static func posixError() -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 }

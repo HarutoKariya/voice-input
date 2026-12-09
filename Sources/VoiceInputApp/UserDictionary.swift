@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 
 package struct UserDictionary {
     private struct Rule {
@@ -12,7 +13,7 @@ package struct UserDictionary {
 
     package init(_ contents: String) {
         var seen: Set<String> = []
-        let ordered = contents.split(whereSeparator: \.isNewline).compactMap { line -> Rule? in
+        let ordered = contents.precomposedStringWithCanonicalMapping.split(whereSeparator: \.isNewline).compactMap { line -> Rule? in
             let line = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\u{FEFF}")))
             guard !line.hasPrefix("#"), let separator = line.firstIndex(of: "\t") else { return nil }
             let source = line[..<separator].trimmingCharacters(in: .whitespaces)
@@ -26,6 +27,7 @@ package struct UserDictionary {
     }
 
     package func apply(to text: String) -> String {
+        let text = text.precomposedStringWithCanonicalMapping
         guard !rules.isEmpty else { return text }
         var result = ""
         var index = text.startIndex
@@ -63,8 +65,15 @@ package struct UserDictionary {
     }
 
     static func applySavedRules(to text: String) -> String {
-        guard let contents = try? String(contentsOf: file, encoding: .utf8) else { return text }
-        return UserDictionary(contents).apply(to: text)
+        do {
+            let contents = try String(contentsOf: file, encoding: .utf8)
+            return UserDictionary(contents).apply(to: text)
+        } catch CocoaError.fileReadNoSuchFile {
+            return text
+        } catch {
+            Logger(subsystem: "local.voiceinput", category: "dictionary").warning("Unable to read the user dictionary")
+            return text
+        }
     }
 
     @MainActor static func openForEditing() throws {
@@ -77,6 +86,7 @@ package struct UserDictionary {
                 # 1行に1件、認識された語と正しい表記をタブで区切ります。
                 # 例）ぎっとはぶ	GitHub
                 # 先頭が # の行は説明です。保存後、次の文字起こしから反映します。
+                # 1〜2文字のひらがななどは他の語の一部にも一致しやすいため、長めの語を登録してください。
 
                 """
             try Data(template.utf8).write(to: url, options: .withoutOverwriting)

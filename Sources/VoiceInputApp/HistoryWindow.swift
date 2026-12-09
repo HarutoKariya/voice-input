@@ -152,7 +152,7 @@ import AppKit
     @objc private func deleteSelected() {
         guard let selection else { return }
         do {
-            try app.history.delete(id: selection.id)
+            try app.deleteHistory(id: selection.id)
             reload()
         } catch {
             status.stringValue = "履歴を削除できませんでした"

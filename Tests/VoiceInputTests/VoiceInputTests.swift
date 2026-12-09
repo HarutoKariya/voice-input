@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Carbon
 import Foundation
 import IOKit.hidsystem
@@ -32,7 +33,12 @@ func require<T>(_ optional: T?, file: StaticString = #file, line: UInt = #line) 
         try historyPersistsSearchesAndDeletes()
         try historyKeepsItsRetentionAndDisabledSetting()
         microphoneSelectionSurvivesIDChangeAndFallsBackOnRemoval()
-        print("16 checks passed")
+        dictionaryMatchesBothUnicodeRepresentations()
+        try secureInputBlocksRecordingAndResultRetention()
+        try historyUsesOwnerOnlyFilePermissions()
+        try deletingLatestHistoryClearsOnlyTheMatchingResult()
+        recordingConvertsAfterTheInputFormatChanges()
+        print("21 checks passed")
     }
 }
 
@@ -86,6 +92,101 @@ func dictionaryRespectsASCIIWordBoundaries() {
     check(dictionary.apply(to: "macとmacOS、macOS27、imac、mac_book、(mac)。")
           == "MacとmacOS正式、macOS27、imac、mac_book、(Mac)。")
     check(dictionary.apply(to: "mac mac") == "Mac Mac")
+}
+
+func dictionaryMatchesBothUnicodeRepresentations() {
+    let dictionary = UserDictionary("か\u{3099}く\tガ\u{0301}ク\nぱく\tパーク")
+    let result = dictionary.apply(to: "がく・は\u{309A}く")
+    check(result == "ガ\u{0301}ク・パーク")
+    let composedOutput = UserDictionary("語\tか\u{3099}く").apply(to: "語")
+    check(Array(composedOutput.unicodeScalars.map(\.value)) == [0x304C, 0x304F])
+}
+
+@MainActor func secureInputBlocksRecordingAndResultRetention() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let suite = "VoiceInputTests.\(UUID().uuidString)"
+    let defaults = require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let history = HistoryStore(file: directory.appending(path: "history.json"))
+    let settings = SettingsStore(defaults: defaults)
+    settings.mode = .toggle
+    var protected = true
+    let app = AppCoordinator(engine: TestEngine(), settings: settings,
+                             permissionProbe: { PermissionStatus(accessibility: true, microphone: true, hotkeyRunning: true) },
+                             history: history, secureInputProbe: { protected })
+    app.handle(.press)
+    app.handle(.release)
+    check(app.state == .error("保護された入力欄では録音できません。"))
+    check(app.latest == nil)
+    check(try history.entries(retention: .month).isEmpty)
+    protected = false
+    check(app.retainResult("通常の結果", appName: "メモ") == true)
+    protected = true
+    check(app.retainResult("保護された結果", appName: "テスト") == nil)
+    check(app.latest == "通常の結果")
+    check(try history.entries(retention: .month).map(\.text) == ["通常の結果"])
+    app.close()
+}
+
+@MainActor func historyUsesOwnerOnlyFilePermissions() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appending(path: "history.json")
+    let history = HistoryStore(file: file)
+    let manager = FileManager.default
+    try history.record("一件目", appName: nil, enabled: true, retention: .month)
+    check(try manager.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+
+    try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+    check(try history.entries(retention: .month).map(\.text) == ["一件目"])
+    check(try manager.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+
+    try history.record("二件目", appName: nil, enabled: true, retention: .month)
+    check(try manager.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+}
+
+@MainActor func deletingLatestHistoryClearsOnlyTheMatchingResult() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let suite = "VoiceInputTests.\(UUID().uuidString)"
+    let defaults = require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let history = HistoryStore(file: directory.appending(path: "history.json"))
+    let app = AppCoordinator(engine: TestEngine(), settings: SettingsStore(defaults: defaults),
+                             history: history, secureInputProbe: { false })
+    check(app.retainResult("前回", appName: nil) == true)
+    check(app.retainResult("直前", appName: nil) == true)
+    let entries = try history.entries(retention: .month)
+    try app.deleteHistory(id: entries[1].id)
+    check(app.latest == "直前")
+    try app.deleteHistory(id: entries[0].id)
+    check(app.latest == nil)
+    check(try history.entries(retention: .month).isEmpty)
+}
+
+func recordingConvertsAfterTheInputFormatChanges() {
+    let recorder = require(RecordingBuffer())
+    let stereo = require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                       channels: 2, interleaved: false))
+    let floatFrames = require(AVAudioPCMBuffer(pcmFormat: stereo, frameCapacity: 4_800))
+    floatFrames.frameLength = floatFrames.frameCapacity
+    let floatChannels = require(floatFrames.floatChannelData)
+    for channel in 0..<Int(stereo.channelCount) {
+        for index in 0..<Int(floatFrames.frameLength) { floatChannels[channel][index] = 0.25 }
+    }
+    let mono = require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                     channels: 1, interleaved: false))
+    let intFrames = require(AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: 1_600))
+    intFrames.frameLength = intFrames.frameCapacity
+    let intSamples = require(intFrames.int16ChannelData)[0]
+    for index in 0..<Int(intFrames.frameLength) { intSamples[index] = -8_192 }
+    recorder.append(floatFrames)
+    recorder.append(intFrames)
+    let samples = recorder.take()
+    check(samples.count > 2_800)
+    check(samples.prefix(1_400).contains { $0 > 0.1 })
+    check(samples.suffix(1_400).contains { $0 < -0.1 })
 }
 
 @MainActor func historyPersistsSearchesAndDeletes() throws {

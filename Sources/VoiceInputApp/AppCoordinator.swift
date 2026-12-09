@@ -24,7 +24,7 @@ import VoiceInputCore
     let hotkey = HotkeyMonitor()
     private lazy var hud = RecordingHUDPanel()
     package private(set) var state = State.idle { didSet { changed?() } }
-    private(set) var latest: String?
+    package private(set) var latest: String?
     private var holdTask: Task<Void, Never>?
     private var recordingLimit: Task<Void, Never>?
     private var errorTimer: Task<Void, Never>?
@@ -32,6 +32,7 @@ import VoiceInputCore
     private var unloading: Task<Void, Never>?
     private let idleTime: Duration
     private let permissionProbe: (() -> PermissionStatus)?
+    private let secureInputProbe: () -> Bool
     private var permissionRetry: Task<Void, Never>?
     package private(set) var permissions = PermissionStatus(accessibility: false, microphone: false, hotkeyRunning: false)
     private var target: TextInserter.Target?
@@ -43,12 +44,14 @@ import VoiceInputCore
 
     package init(engine: any TranscriptionEngine = FluidAudioEngine(),
          settings: SettingsStore = SettingsStore(), idleTime: Duration = .seconds(300),
-         permissionProbe: (() -> PermissionStatus)? = nil, history: HistoryStore = HistoryStore()) {
+         permissionProbe: (() -> PermissionStatus)? = nil, history: HistoryStore = HistoryStore(),
+         secureInputProbe: (() -> Bool)? = nil) {
         self.engine = engine
         self.settings = settings
         self.history = history
         self.idleTime = idleTime
         self.permissionProbe = permissionProbe
+        self.secureInputProbe = secureInputProbe ?? TextInserter.Target.secureInputIsActive
         hotkey.hotkey = settings.hotkey
         hotkey.onAction = { [weak self] action in self?.handle(action) }
         hotkey.consumesEscape = { [weak self] in self?.state == .recording }
@@ -186,6 +189,12 @@ import VoiceInputCore
         latest = nil
     }
 
+    package func deleteHistory(id: UUID) throws {
+        if let removed = try history.delete(id: id), removed.text == latest {
+            latest = nil
+        }
+    }
+
     package func prepareSelectedModel() {
         guard state.allowsSettings, !ready else { return }
         state = .loading("\(settings.model.title) を読み込み中…")
@@ -316,6 +325,11 @@ import VoiceInputCore
                 input = nil
             }
             target = TextInserter.Target.current()
+            guard !secureInputProbe() else {
+                target = nil
+                fail("保護された入力欄では録音できません。")
+                return
+            }
             try recorder.start(device: input)
             unloadTimer?.cancel()
             unloadTimer = nil
@@ -351,6 +365,12 @@ import VoiceInputCore
         let samples = recorder.stop()
         let destination = target
         target = nil
+        if secureInputProbe() {
+            hud.hide()
+            fail("保護された入力が有効になったため録音を破棄しました。")
+            scheduleUnload()
+            return
+        }
         guard !RecordingRules.isSilent(samples) else {
             hud.hide()
             state = .idle
@@ -377,8 +397,11 @@ import VoiceInputCore
                     return
                 }
                 let text = UserDictionary.applySavedRules(to: rawText)
-                latest = text
-                let saved = saveHistory(text, appName: destination?.appName)
+                guard let saved = retainResult(text, appName: destination?.appName) else {
+                    fail("保護された入力が有効になったため文字起こし結果を破棄しました。")
+                    scheduleUnload()
+                    return
+                }
                 state = .inserting
                 if await inserter.insert(text, target: destination, delayMs: settings.pasteDelayMs) {
                     if saved { state = .idle }
@@ -392,6 +415,13 @@ import VoiceInputCore
             }
             scheduleUnload()
         }
+    }
+
+    // Nil means protected input: no clipboard insertion, history, or recent-result copy.
+    package func retainResult(_ text: String, appName: String?) -> Bool? {
+        guard !secureInputProbe() else { return nil }
+        latest = text
+        return saveHistory(text, appName: appName)
     }
 
     private func saveHistory(_ text: String, appName: String?) -> Bool {

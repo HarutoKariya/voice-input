@@ -6,38 +6,39 @@ import VoiceInputCore
 
 // Each engine owns a buffer. A late callback from a stopped engine cannot
 // contaminate the next recording.
-private final class RecordingBuffer: @unchecked Sendable {
+package final class RecordingBuffer: @unchecked Sendable {
     private let lock = NSLock()
-    private let converter: AVAudioConverter
-    private var output: AVAudioPCMBuffer
+    private let outputFormat: AVAudioFormat
+    private var converter: AVAudioConverter?
+    private var output: AVAudioPCMBuffer?
     private var samples: [Float] = []
     private var currentLevel: Float = 0
     private var stopped = false
     private let limit = RecordingRules.maximumSeconds * RecordingRules.sampleRate
 
-    init?(source: AVAudioFormat, frames: AVAudioFrameCount) {
-        guard source.sampleRate > 0, source.channelCount > 0,
-              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+    package init?() {
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                          sampleRate: Double(RecordingRules.sampleRate),
-                                         channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: source, to: format)
-        else { return nil }
-        let capacity = AVAudioFrameCount(ceil(Double(frames) * format.sampleRate / source.sampleRate)) + 256
-        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
-        self.converter = converter
-        self.output = output
+                                         channels: 1, interleaved: false) else { return nil }
+        outputFormat = format
     }
 
-    func append(_ input: AVAudioPCMBuffer) {
+    package func append(_ input: AVAudioPCMBuffer) {
         lock.withLock {
-            guard !stopped, samples.count < limit, input.format == converter.inputFormat else { return }
-            let ratio = converter.outputFormat.sampleRate / input.format.sampleRate
-            let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * ratio)) + 256
-            if capacity > output.frameCapacity {
-                guard let expanded = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity)
-                else { return }
-                output = expanded
+            let source = input.format
+            guard !stopped, samples.count < limit, input.frameLength > 0, source.sampleRate > 0,
+                  source.sampleRate.isFinite, source.channelCount > 0 else { return }
+            if converter?.inputFormat != source {
+                // Bluetooth routes can deliver a different format after the tap is installed.
+                converter = AVAudioConverter(from: source, to: outputFormat)
             }
+            guard let converter else { return }
+            let ratio = outputFormat.sampleRate / source.sampleRate
+            let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * ratio)) + 256
+            if capacity > (output?.frameCapacity ?? 0) {
+                output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity)
+            }
+            guard let output else { return }
             nonisolated(unsafe) var supplied = false
             nonisolated(unsafe) let pcm = input
             let status = converter.convert(to: output, error: nil) { _, status in
@@ -57,7 +58,7 @@ private final class RecordingBuffer: @unchecked Sendable {
         }
     }
 
-    func take() -> [Float] {
+    package func take() -> [Float] {
         lock.withLock {
             stopped = true
             let recorded = samples
@@ -88,10 +89,10 @@ private final class RecordingBuffer: @unchecked Sendable {
         }
         let source = input.outputFormat(forBus: 0)
         let frames: AVAudioFrameCount = 1_024
-        guard let buffer = RecordingBuffer(source: source, frames: frames) else {
+        guard source.sampleRate > 0, source.channelCount > 0, let buffer = RecordingBuffer() else {
             throw CocoaError(.featureUnsupported)
         }
-        input.installTap(onBus: 0, bufferSize: frames, format: source) { pcm, _ in
+        input.installTap(onBus: 0, bufferSize: frames, format: nil) { pcm, _ in
             buffer.append(pcm)
         }
         do {

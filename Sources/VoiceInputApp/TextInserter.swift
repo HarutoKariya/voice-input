@@ -15,6 +15,12 @@ import OSLog
             return Self(pid: app.processIdentifier, appName: app.localizedName)
         }
 
+        static func secureInputIsActive() -> Bool {
+            if IsSecureEventInputEnabled() { return true }
+            guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
+            return hasSecureField(pid) || IsSecureEventInputEnabled()
+        }
+
         private static func focusedElement(_ pid: pid_t) -> AXUIElement? {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.15)
@@ -29,16 +35,16 @@ import OSLog
             NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()
         }
 
+        private static func hasSecureField(_ pid: pid_t) -> Bool {
+            guard let element = focusedElement(pid) else { return false }
+            var subrole: CFTypeRef?
+            AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+            return (subrole as? String) == (kAXSecureTextFieldSubrole as String)
+        }
+
         var allowsPaste: Bool {
-            guard isFrontmostAndNonSecure else { return false }
-            // Electron can publish a new AX element for the same focused input.
-            // Inspect the current role once, immediately before writing to the pasteboard.
-            if let element = Self.focusedElement(pid) {
-                var subrole: CFTypeRef?
-                AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-                if (subrole as? String) == (kAXSecureTextFieldSubrole as String) { return false }
-            }
-            return isFrontmostAndNonSecure
+            // Electron can republish the focused element during an ordinary edit.
+            isFrontmostAndNonSecure && !Self.hasSecureField(pid) && isFrontmostAndNonSecure
         }
     }
 
